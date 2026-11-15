@@ -1,0 +1,18 @@
+#!/bin/zsh
+
+export PATH="/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+PORT=5173
+URL="http://localhost:${PORT}"
+
+# Se o servidor já estiver rodando na porta 5173, abre direto no Chrome
+if /usr/bin/nc -z localhost "${PORT}" >/dev/null 2>&1; then
+  if [ -d "/Applications/Google Chrome.app" ]; then
+    /usr/bin/open -a "Google Chrome" "${URL}"
+  else
+    /usr/bin/open "${URL}"
+  fi
+  exit 0
+fi
+
+# Caso o servidor não esteja rodando, delega ao Terminal.app (que possui permissão de acesso à pasta Documents no macOS)
+/usr/bin/open -a Terminal "/Users/maykellcosta/Documents/flash-card-app/start-lingopulse.command"
