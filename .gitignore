@@ -1,0 +1,16 @@
+# Dependencies
+node_modules/
+
+# Build output & TypeScript cache
+dist/
+tsconfig.tsbuildinfo
+
+# Logs & atomic write temp files
+*.log
+data/server.log
+data/*.tmp
+
+# macOS & Editor
+.DS_Store
+.idea/
+.vscode/
