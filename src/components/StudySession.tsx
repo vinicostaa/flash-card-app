@@ -9,6 +9,9 @@ import {
   Gauge,
   Copy,
   Check,
+  Pencil,
+  X,
+  Save,
 } from 'lucide-react';
 import type { Deck, Flashcard, RatingGrade } from '../types/flashcards';
 import { getIntervalPreviewLabels } from '../utils/sm2';
@@ -17,6 +20,8 @@ import {
   speakText,
   stopSpeech,
   isSpeechSupported,
+  getVoicesForLanguage,
+  subscribeToVoicesChanged,
 } from '../utils/speech';
 
 interface StudySessionProps {
@@ -24,9 +29,21 @@ interface StudySessionProps {
   allDecks: Deck[];
   sessionCards: Flashcard[];
   onRateCard: (cardId: string, grade: RatingGrade) => Promise<Flashcard | null>;
+  onEditCard: (
+    cardId: string,
+    updates: {
+      targetSentence: string;
+      targetWord: string;
+      translation: string;
+      notes: string;
+    }
+  ) => Promise<Flashcard | null>;
   onExit: () => void;
   lastSavedAt: string | null;
   isSaving: boolean;
+  voicePreferences?: Record<string, string>;
+  onSelectVoice?: (languageCode: string, voiceURI: string | null) => Promise<void>;
+  onOpenVoiceSettings?: () => void;
 }
 
 export const StudySession: React.FC<StudySessionProps> = ({
@@ -34,9 +51,13 @@ export const StudySession: React.FC<StudySessionProps> = ({
   allDecks,
   sessionCards,
   onRateCard,
+  onEditCard,
   onExit,
   lastSavedAt,
   isSaving,
+  voicePreferences = {},
+  onSelectVoice,
+  onOpenVoiceSettings,
 }) => {
   const [queue, setQueue] = useState<Flashcard[]>(() => [...sessionCards]);
   const [currentIndex, setCurrentIndex] = useState<number>(0);
@@ -52,6 +73,15 @@ export const StudySession: React.FC<StudySessionProps> = ({
     easy: 0,
   });
 
+  // Edit modal state
+  const [isEditModalOpen, setIsEditModalOpen] = useState<boolean>(false);
+  const [editSentence, setEditSentence] = useState<string>('');
+  const [editWord, setEditWord] = useState<string>('');
+  const [editTranslation, setEditTranslation] = useState<string>('');
+  const [editNotes, setEditNotes] = useState<string>('');
+  const [editError, setEditError] = useState<string | null>(null);
+  const [isSavingEdit, setIsSavingEdit] = useState<boolean>(false);
+
   const currentCard: Flashcard | undefined = queue[currentIndex];
 
   const currentCardDeck = useMemo(() => {
@@ -60,6 +90,17 @@ export const StudySession: React.FC<StudySessionProps> = ({
   }, [currentCard, allDecks, deck]);
 
   const langCode = currentCardDeck?.languageCode || 'en-US';
+  const preferredVoiceURI = voicePreferences[langCode];
+
+  const [voicesVersion, setVoicesVersion] = useState<number>(0);
+  useEffect(() => {
+    return subscribeToVoicesChanged(() => setVoicesVersion((v) => v + 1));
+  }, []);
+
+  const availableVoices = useMemo(() => {
+    void voicesVersion;
+    return getVoicesForLanguage(langCode);
+  }, [langCode, voicesVersion]);
 
   const triggerPronunciation = useCallback(
     (rate: number = 0.95) => {
@@ -70,10 +111,11 @@ export const StudySession: React.FC<StudySessionProps> = ({
         currentCard.targetWord,
         langCode,
         rate,
-        () => setIsSpeaking(false)
+        () => setIsSpeaking(false),
+        preferredVoiceURI
       );
     },
-    [currentCard, langCode]
+    [currentCard, langCode, preferredVoiceURI]
   );
 
   const triggerWordOnly = useCallback(
@@ -81,9 +123,15 @@ export const StudySession: React.FC<StudySessionProps> = ({
       e.stopPropagation();
       if (!currentCard?.targetWord) return;
       setIsSpeaking(true);
-      speakText(currentCard.targetWord, langCode, 0.88, () => setIsSpeaking(false));
+      speakText(
+        currentCard.targetWord,
+        langCode,
+        0.88,
+        () => setIsSpeaking(false),
+        preferredVoiceURI
+      );
     },
-    [currentCard, langCode]
+    [currentCard, langCode, preferredVoiceURI]
   );
 
   // Automatically pronounce target sentence and word when a new card appears
@@ -169,6 +217,13 @@ export const StudySession: React.FC<StudySessionProps> = ({
   // Keyboard shortcuts: Space to flip, 1-4 to rate, R to replay audio, Cmd/Ctrl+C on card back to copy sentence & meaning
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isEditModalOpen) {
+        if (e.key === 'Escape' && !isSavingEdit) {
+          setIsEditModalOpen(false);
+        }
+        return;
+      }
+
       if (
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement
@@ -249,7 +304,55 @@ export const StudySession: React.FC<StudySessionProps> = ({
     currentCard,
     copySentenceAndMeaning,
     triggerPronunciation,
+    isEditModalOpen,
+    isSavingEdit,
   ]);
+
+  const openEditModal = useCallback(() => {
+    if (!currentCard) return;
+    stopSpeech();
+    setEditSentence(currentCard.targetSentence);
+    setEditWord(currentCard.targetWord);
+    setEditTranslation(currentCard.translation);
+    setEditNotes(currentCard.notes || '');
+    setEditError(null);
+    setIsEditModalOpen(true);
+  }, [currentCard]);
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentCard || isSavingEdit) return;
+
+    if (!editSentence.trim()) {
+      setEditError('Target sentence cannot be empty.');
+      return;
+    }
+    if (!editTranslation.trim()) {
+      setEditError('Translation / meaning cannot be empty.');
+      return;
+    }
+
+    try {
+      setIsSavingEdit(true);
+      setEditError(null);
+      const updated = await onEditCard(currentCard.id, {
+        targetSentence: editSentence,
+        targetWord: editWord,
+        translation: editTranslation,
+        notes: editNotes,
+      });
+      if (updated) {
+        setQueue((prev) =>
+          prev.map((c) => (c.id === updated.id ? updated : c))
+        );
+      }
+      setIsEditModalOpen(false);
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : 'Failed to save card');
+    } finally {
+      setIsSavingEdit(false);
+    }
+  };
 
   const intervalPreviews = useMemo(() => {
     if (!currentCard) {
@@ -370,6 +473,44 @@ export const StudySession: React.FC<StudySessionProps> = ({
             {currentCardDeck?.name || 'All Decks'} ({langCode})
           </span>
 
+          {availableVoices.length > 0 && onSelectVoice && (
+            <div className="inline-flex items-center gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-2.5 py-1 rounded-xl shadow-sm">
+              <Volume2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <select
+                value={preferredVoiceURI || ''}
+                onChange={(e) => {
+                  const val = e.target.value || null;
+                  void onSelectVoice(langCode, val);
+                }}
+                aria-label={`Select pronunciation voice for ${langCode}`}
+                className="text-xs bg-transparent text-slate-700 dark:text-slate-200 focus:outline-none max-w-[165px] truncate cursor-pointer"
+              >
+                <option value="" className="bg-white dark:bg-slate-900">
+                  Auto Voice ({langCode})
+                </option>
+                {availableVoices.map((v) => (
+                  <option
+                    key={v.voiceURI}
+                    value={v.voiceURI}
+                    className="bg-white dark:bg-slate-900"
+                  >
+                    {v.name} ({v.lang})
+                  </option>
+                ))}
+              </select>
+              {onOpenVoiceSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenVoiceSettings}
+                  className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:underline pl-1 border-l border-slate-200 dark:border-slate-700"
+                  title="Preview and compare all voices"
+                >
+                  Test
+                </button>
+              )}
+            </div>
+          )}
+
           <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3 py-1.5 rounded-xl cursor-pointer select-none shadow-sm">
             <input
               type="checkbox"
@@ -467,6 +608,15 @@ export const StudySession: React.FC<StudySessionProps> = ({
                   <Gauge className="w-3.5 h-3.5" />
                   Slow
                 </button>
+                <button
+                  type="button"
+                  onClick={openEditModal}
+                  title="Edit this card"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium bg-slate-100 dark:bg-slate-800/80 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 transition"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  Edit
+                </button>
               </div>
             </div>
 
@@ -550,6 +700,15 @@ export const StudySession: React.FC<StudySessionProps> = ({
                     Speak Word
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={openEditModal}
+                  title="Edit this card"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-white dark:bg-slate-800/90 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  Edit
+                </button>
               </div>
             </div>
 
@@ -700,6 +859,126 @@ export const StudySession: React.FC<StudySessionProps> = ({
           <div className="text-center mt-3 text-xs text-slate-500 dark:text-slate-400">
             Session reviews completed:{' '}
             <strong className="text-slate-800 dark:text-slate-200">{completedCount}</strong>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Card Modal */}
+      {isEditModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 dark:bg-slate-950/80 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-card-modal-title"
+          onClick={() => {
+            if (!isSavingEdit) setIsEditModalOpen(false);
+          }}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-500/20 border border-indigo-200 dark:border-indigo-500/40 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
+                  <Pencil className="w-4 h-4" />
+                </div>
+                <h2
+                  id="edit-card-modal-title"
+                  className="text-lg font-bold text-slate-900 dark:text-white"
+                >
+                  Edit Flashcard
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingEdit}
+                onClick={() => setIsEditModalOpen(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+                aria-label="Close edit dialog"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleSaveEdit(e)} className="p-6 space-y-4">
+              {editError && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs">
+                  {editError}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5">
+                  Target Sentence
+                </label>
+                <textarea
+                  rows={2}
+                  value={editSentence}
+                  onChange={(e) => setEditSentence(e.target.value)}
+                  className="w-full rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white outline-none transition"
+                  placeholder="Enter target sentence..."
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5">
+                  Focus Word / Expression
+                </label>
+                <input
+                  type="text"
+                  value={editWord}
+                  onChange={(e) => setEditWord(e.target.value)}
+                  className="w-full rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white outline-none transition"
+                  placeholder="Key word or phrase to highlight..."
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5">
+                  Translation / Meaning
+                </label>
+                <textarea
+                  rows={2}
+                  value={editTranslation}
+                  onChange={(e) => setEditTranslation(e.target.value)}
+                  className="w-full rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white outline-none transition"
+                  placeholder="Meaning or translation..."
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5">
+                  Notes (Optional)
+                </label>
+                <textarea
+                  rows={2}
+                  value={editNotes}
+                  onChange={(e) => setEditNotes(e.target.value)}
+                  className="w-full rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white outline-none transition"
+                  placeholder="Grammar tips, context, or pronunciation notes..."
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  disabled={isSavingEdit}
+                  onClick={() => setIsEditModalOpen(false)}
+                  className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-sm font-medium border border-slate-200 dark:border-slate-700 transition disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingEdit}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold shadow-sm transition disabled:opacity-50"
+                >
+                  <Save className="w-4 h-4" />
+                  {isSavingEdit ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

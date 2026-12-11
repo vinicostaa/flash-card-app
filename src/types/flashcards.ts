@@ -38,6 +38,7 @@ export interface FlashcardsDatabase {
   version: number;
   updatedAt: string;
   theme?: ThemeMode;
+  voicePreferences?: Record<string, string>; // languageCode -> voiceURI
   stats: StudyStats;
   decks: Deck[];
   cards: Flashcard[];

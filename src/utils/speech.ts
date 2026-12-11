@@ -1,4 +1,5 @@
 export interface VoiceInfo {
+  voiceURI: string;
   name: string;
   lang: string;
   localService: boolean;
@@ -12,10 +13,72 @@ export function isSpeechSupported(): boolean {
   );
 }
 
-export function getBestVoiceForLanguage(langCode: string): SpeechSynthesisVoice | null {
+export function subscribeToVoicesChanged(callback: () => void): () => void {
+  if (!isSpeechSupported()) return () => {};
+  const handler = () => callback();
+  window.speechSynthesis.addEventListener('voiceschanged', handler);
+  return () => {
+    window.speechSynthesis.removeEventListener('voiceschanged', handler);
+  };
+}
+
+export function getVoicesForLanguage(langCode: string): VoiceInfo[] {
+  if (!isSpeechSupported()) return [];
+  const voices = window.speechSynthesis.getVoices();
+  if (!voices || voices.length === 0) return [];
+
+  const normalized = langCode.toLowerCase();
+  const baseLang = normalized.split('-')[0];
+
+  const matching = voices.filter((v) =>
+    v.lang.toLowerCase().startsWith(baseLang)
+  );
+
+  // Deduplicate by voiceURI just in case
+  const seen = new Set<string>();
+  const unique: VoiceInfo[] = [];
+  for (const v of matching) {
+    const key = v.voiceURI || v.name;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push({
+      voiceURI: key,
+      name: v.name,
+      lang: v.lang,
+      localService: v.localService,
+    });
+  }
+
+  // Sort: exact langCode match first, then localService, then alphabetically by name
+  unique.sort((a, b) => {
+    const aExact = a.lang.toLowerCase() === normalized ? 0 : 1;
+    const bExact = b.lang.toLowerCase() === normalized ? 0 : 1;
+    if (aExact !== bExact) return aExact - bExact;
+
+    const aLocal = a.localService ? 0 : 1;
+    const bLocal = b.localService ? 0 : 1;
+    if (aLocal !== bLocal) return aLocal - bLocal;
+
+    return a.name.localeCompare(b.name);
+  });
+
+  return unique;
+}
+
+export function getBestVoiceForLanguage(
+  langCode: string,
+  preferredVoiceURI?: string
+): SpeechSynthesisVoice | null {
   if (!isSpeechSupported()) return null;
   const voices = window.speechSynthesis.getVoices();
   if (!voices || voices.length === 0) return null;
+
+  if (preferredVoiceURI) {
+    const preferred = voices.find(
+      (v) => v.voiceURI === preferredVoiceURI || v.name === preferredVoiceURI
+    );
+    if (preferred) return preferred;
+  }
 
   const normalized = langCode.toLowerCase();
   const baseLang = normalized.split('-')[0];
@@ -54,7 +117,8 @@ export function speakText(
   text: string,
   langCode: string = 'es-ES',
   rate: number = 0.95,
-  onEnd?: () => void
+  onEnd?: () => void,
+  preferredVoiceURI?: string
 ): void {
   if (!isSpeechSupported() || !text.trim()) {
     onEnd?.();
@@ -68,9 +132,10 @@ export function speakText(
     utterance.rate = rate;
     utterance.pitch = 1.0;
 
-    const voice = getBestVoiceForLanguage(langCode);
+    const voice = getBestVoiceForLanguage(langCode, preferredVoiceURI);
     if (voice) {
       utterance.voice = voice;
+      utterance.lang = voice.lang;
     }
 
     if (onEnd) {
@@ -93,7 +158,8 @@ export function speakSentenceAndWord(
   targetWord: string | undefined,
   langCode: string = 'es-ES',
   rate: number = 0.95,
-  onComplete?: () => void
+  onComplete?: () => void,
+  preferredVoiceURI?: string
 ): void {
   if (!isSpeechSupported()) {
     onComplete?.();
@@ -102,17 +168,17 @@ export function speakSentenceAndWord(
 
   try {
     window.speechSynthesis.cancel();
-    const voice = getBestVoiceForLanguage(langCode);
+    const voice = getBestVoiceForLanguage(langCode, preferredVoiceURI);
 
     const sentenceUtterance = new window.SpeechSynthesisUtterance(sentence.trim());
-    sentenceUtterance.lang = langCode;
+    sentenceUtterance.lang = voice?.lang || langCode;
     sentenceUtterance.rate = rate;
     if (voice) sentenceUtterance.voice = voice;
 
     const cleanWord = targetWord?.trim();
     if (cleanWord && cleanWord.toLowerCase() !== sentence.trim().toLowerCase()) {
       const wordUtterance = new window.SpeechSynthesisUtterance(cleanWord);
-      wordUtterance.lang = langCode;
+      wordUtterance.lang = voice?.lang || langCode;
       wordUtterance.rate = Math.max(0.8, rate - 0.08);
       if (voice) wordUtterance.voice = voice;
 

@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Sun,
   Moon,
+  Volume2,
 } from 'lucide-react';
 import {
   SUPPORTED_LANGUAGES,
@@ -29,6 +30,7 @@ import { StudySession } from './components/StudySession';
 import { ImportModal } from './components/ImportModal';
 import { NewDeckModal } from './components/NewDeckModal';
 import { DeckCardsModal } from './components/DeckCardsModal';
+import { VoiceSettingsModal } from './components/VoiceSettingsModal';
 
 export const App: React.FC = () => {
   const [db, setDb] = useState<FlashcardsDatabase | null>(null);
@@ -51,6 +53,7 @@ export const App: React.FC = () => {
   );
   const [isNewDeckModalOpen, setIsNewDeckModalOpen] = useState<boolean>(false);
   const [inspectedDeckId, setInspectedDeckId] = useState<string | null>(null);
+  const [isVoiceModalOpen, setIsVoiceModalOpen] = useState<boolean>(false);
 
   // Sync Tailwind 'dark' class on <html>
   useEffect(() => {
@@ -263,6 +266,64 @@ export const App: React.FC = () => {
     [db, theme, persistDatabase]
   );
 
+  const handleEditCard = useCallback(
+    async (
+      cardId: string,
+      updates: {
+        targetSentence: string;
+        targetWord: string;
+        translation: string;
+        notes: string;
+      }
+    ): Promise<Flashcard | null> => {
+      if (!db) return null;
+      let updatedCard: Flashcard | null = null;
+      const nextCards = db.cards.map((c) => {
+        if (c.id !== cardId) return c;
+        updatedCard = {
+          ...c,
+          targetSentence: updates.targetSentence.trim(),
+          targetWord: updates.targetWord.trim(),
+          translation: updates.translation.trim(),
+          notes: updates.notes.trim(),
+        };
+        return updatedCard;
+      });
+      if (!updatedCard) return null;
+
+      const nextDb: FlashcardsDatabase = {
+        ...db,
+        theme,
+        updatedAt: new Date().toISOString(),
+        cards: nextCards,
+      };
+      await persistDatabase(nextDb);
+      return updatedCard;
+    },
+    [db, theme, persistDatabase]
+  );
+
+  const handleSelectVoice = useCallback(
+    async (languageCode: string, voiceURI: string | null) => {
+      if (!db) return;
+      const nextPrefs = { ...(db.voicePreferences || {}) };
+      if (voiceURI) {
+        nextPrefs[languageCode] = voiceURI;
+      } else {
+        delete nextPrefs[languageCode];
+      }
+
+      const nextDb: FlashcardsDatabase = {
+        ...db,
+        theme,
+        voicePreferences: nextPrefs,
+        updatedAt: new Date().toISOString(),
+      };
+      await persistDatabase(nextDb);
+    },
+    [db, theme, persistDatabase]
+  );
+
   const startStudyDue = (deckId?: string) => {
     if (!db) return;
     const dueCards = db.cards.filter(
@@ -317,8 +378,20 @@ export const App: React.FC = () => {
             </div>
           </button>
 
-          {/* Theme Toggle & Disk Persistence Status Badge */}
+          {/* Voice Settings, Theme Toggle & Disk Persistence Status Badge */}
           <div className="flex items-center gap-2.5">
+            {db && (
+              <button
+                type="button"
+                onClick={() => setIsVoiceModalOpen(true)}
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-900 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition"
+                title="Choose and preview pronunciation voices"
+              >
+                <Volume2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                <span className="hidden sm:inline">Voices</span>
+              </button>
+            )}
+
             <button
               type="button"
               data-testid="theme-toggle-btn"
@@ -409,9 +482,13 @@ export const App: React.FC = () => {
             allDecks={db.decks}
             sessionCards={activeStudySession.cards}
             onRateCard={handleRateCard}
+            onEditCard={handleEditCard}
             onExit={() => setActiveStudySession(null)}
             lastSavedAt={lastSavedAt}
             isSaving={isSaving}
+            voicePreferences={db.voicePreferences || {}}
+            onSelectVoice={handleSelectVoice}
+            onOpenVoiceSettings={() => setIsVoiceModalOpen(true)}
           />
         ) : (
           <Dashboard
@@ -453,6 +530,15 @@ export const App: React.FC = () => {
             cards={inspectedDeckCards}
             onClose={() => setInspectedDeckId(null)}
             onDeleteCard={handleDeleteCard}
+          />
+
+          <VoiceSettingsModal
+            isOpen={isVoiceModalOpen}
+            onClose={() => setIsVoiceModalOpen(false)}
+            decks={db.decks}
+            initialLanguageCode={activeStudySession?.deck?.languageCode}
+            voicePreferences={db.voicePreferences || {}}
+            onSelectVoice={handleSelectVoice}
           />
         </>
       )}
